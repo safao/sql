@@ -21,8 +21,11 @@ The `||` values concatenate the columns into strings.
 Edit the appropriate columns -- you're making two edits -- and the NULL rows will be fixed. 
 All the other rows will remain the same. */
 
-
-
+SELECT
+	product_name || ', ' || 
+    COALESCE(product_size, '') || 
+    ' (' || COALESCE(product_qty_type, 'unit') || ')'
+FROM product;
 
 --Windowed Functions
 /* 1. Write a query that selects from the customer_purchases table and numbers each customer’s  
@@ -33,18 +36,35 @@ You can either display all rows in the customer_purchases table, with the counte
 each new market date for each customer, or select only the unique market dates per customer 
 (without purchase details) and number those visits. 
 HINT: One of these approaches uses ROW_NUMBER() and one uses DENSE_RANK(). */
-
+SELECT
+	customer_id,
+	market_date,
+	row_number() OVER (PARTITION BY customer_id ORDER BY market_date) AS visit_number
+FROM customer_purchases;
 
 
 /* 2. Reverse the numbering of the query from a part so each customer’s most recent visit is labeled 1, 
 then write another query that uses this one as a subquery (or temp table) and filters the results to 
 only the customer’s most recent visit. */
-
+SELECT *
+FROM (
+	SELECT
+	customer_id,
+	market_date,
+	row_number() OVER (PARTITION BY customer_id ORDER BY market_date DESC) AS visit_number
+	FROM customer_purchases)
+WHERE visit_number = 1;
 
 
 /* 3. Using a COUNT() window function, include a value along with each row of the 
 customer_purchases table that indicates how many different times that customer has purchased that product_id. */
-
+SELECT customer_id,
+product_id,
+market_date,
+    COUNT(*) OVER (
+        PARTITION BY customer_id, product_id
+    ) AS times_customer_purchased_product
+FROM customer_purchases;
 
 
 -- String manipulations
@@ -58,12 +78,21 @@ Remove any trailing or leading whitespaces. Don't just use a case statement for 
 | Habanero Peppers - Organic | Organic     |
 
 Hint: you might need to use INSTR(product_name,'-') to find the hyphens. INSTR will help split the column. */
-
+SELECT
+    product_name,
+    CASE
+        WHEN INSTR(product_name, '-') > 0 THEN
+            TRIM(SUBSTR(product_name,INSTR(product_name, '-') + 1))
+        ELSE NULL
+    END AS description
+FROM product;
 
 
 /* 2. Filter the query to show any product_size value that contain a number with REGEXP. */
 
-
+SELECT *
+FROM product
+WHERE product_size REGEXP '[0-9]';
 
 -- UNION
 /* 1. Using a UNION, write a query that displays the market dates with the highest and lowest total sales.
@@ -75,8 +104,29 @@ HINT: There are a possibly a few ways to do this query, but if you're struggling
 3) Query the second temp table twice, once for the best day, once for the worst day, 
 with a UNION binding them. */
 
+DROP TABLE IF EXISTS temp.new_customer_purchases;
+CREATE TABLE temp.new_customer_purchases AS
 
+SELECT *, (quantity*cost_to_customer_per_qty) AS total_sale
+FROM customer_purchases;
 
+DROP TABLE IF EXISTS temp.sale_rank;
+CREATE TABLE temp.sale_rank AS
+
+SELECT *, 
+RANK() OVER(ORDER BY total_sale DESC) AS best_rank,
+RANK() OVER(ORDER BY total_sale ASC) AS worst_rank
+FROM new_customer_purchases;
+
+SELECT market_date, total_sale, 'Highet Sale Day' AS label
+FROM sale_rank
+WHERE best_rank = 1
+
+UNION
+
+SELECT market_date, total_sale,  'Lowest Sale Day' AS label
+FROM sale_rank
+WHERE worst_rank = 1;
 
 /* SECTION 3 */
 
@@ -90,8 +140,33 @@ Remember, CROSS JOIN will explode your table rows, so CROSS JOIN should likely b
 Think a bit about the row counts: how many distinct vendors, product names are there (x)?
 How many customers are there (y). 
 Before your final group by you should have the product of those two queries (x*y).  */
-
-
+SELECT
+    vp.vendor_name,
+    vp.product_name,
+    SUM(vp.original_price * 5) AS projected_revenue
+FROM
+    (
+        SELECT DISTINCT
+            vi.vendor_id,
+            v.vendor_name,
+            vi.product_id,
+            p.product_name,
+            vi.original_price
+        FROM vendor_inventory vi
+        JOIN vendor v ON vi.vendor_id = v.vendor_id
+        JOIN product p ON vi.product_id = p.product_id
+    ) AS vp
+CROSS JOIN
+    (
+        SELECT DISTINCT customer_id
+        FROM customer_purchases
+    ) AS c
+GROUP BY
+    vp.vendor_name,
+    vp.product_name
+ORDER BY
+    vp.vendor_name,
+    vp.product_name;
 
 -- INSERT
 /*1.  Create a new table "product_units". 
@@ -99,19 +174,44 @@ This table will contain only products where the `product_qty_type = 'unit'`.
 It should use all of the columns from the product table, as well as a new column for the `CURRENT_TIMESTAMP`.  
 Name the timestamp column `snapshot_timestamp`. */
 
+--DROP TABLE IF EXISTS product_units;
+--CREATE TABLE product_units AS
+SELECT
+    *,
+    CURRENT_TIMESTAMP AS snapshot_timestamp
+FROM product
+WHERE product_qty_type = 'unit';
 
 
 /*2. Using `INSERT`, add a new row to the product_units table (with an updated timestamp). 
 This can be any product you desire (e.g. add another record for Apple Pie). */
 
+INSERT INTO product_units (
+    product_id,
+    product_name,
+    product_size,
+    product_qty_type,
+    snapshot_timestamp
+)
+VALUES (
+    999,                   
+    'Apple Pie',           
+    '10 inc',               
+    'unit',                
+    CURRENT_TIMESTAMP      
+);
 
-
+SELECT *
+FROM product_units;
 -- DELETE
 /* 1. Delete the older record for the whatever product you added. 
 
 HINT: If you don't specify a WHERE clause, you are going to have a bad time.*/
+DELETE FROM product_units
+WHERE product_id = 999;
 
-
+SELECT *
+FROM product_units;
 
 -- UPDATE
 /* 1.We want to add the current_quantity to the product_units table. 
@@ -131,5 +231,20 @@ Finally, make sure you have a WHERE statement to update the right row,
 When you have all of these components, you can run the update statement. */
 
 
+--ALTER TABLE product_units
+--ADD current_quantity INT;
 
+UPDATE product_units AS pu
+SET current_quantity = COALESCE(
+    (
+        SELECT vi.quantity
+        FROM vendor_inventory vi
+        WHERE vi.product_id = pu.product_id
+        ORDER BY vi.market_date DESC
+        LIMIT 1
+    ),
+    0
+);
 
+SELECT *
+FROM product_units;
